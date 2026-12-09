@@ -559,6 +559,7 @@
     const grid = document.getElementById('grid');
     const filtered = getFiltered();
     updateOverall();
+    renderWrappedBanner();
     if (state.subjects.length === 0) {
       grid.innerHTML = '<div class="grid-empty">Encara no tens cap assignatura.<br>Comença afegint-ne una.</div>';
       renderDashboard();
@@ -3164,6 +3165,265 @@
       root.innerHTML = '';
     }
   }
+
+  // ============ WRAPPED 2026 ============
+  // Resum de l'any 2026: Q2 del curs 25-26 (feb-jun) + Q1 del curs 26-27 (set-gen, encara en curs)
+  const WRAPPED_QUATRIS = ['25-26 Q2', '26-27 Q1'];
+  const WRAPPED_DISMISS_KEY = 'fibercalc-wrapped-2026-dismissed';
+  let wrappedUi = null; // { slides, idx, onKey }
+
+  function wrappedIsDemo() { return /[?&]wrapped=demo\b/.test(location.search); }
+  function wrE(n) { return String(Math.round(n * 10) / 10).replace('.', ','); }
+  function wrMean(arr) { return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null; }
+
+  function computeWrapped() {
+    const subs = state.subjects.filter(s => WRAPPED_QUATRIS.includes(s.quatri));
+    if (!subs.length) return null;
+    const done = [];
+    const perQ = WRAPPED_QUATRIS.map(q => ({ q, count: 0, ects: 0, ectsPassed: 0, pending: 0, grades: [] }));
+    let ectsTotal = 0, ectsPassed = 0, pending = 0;
+    subs.forEach(s => {
+      const st = getStatus(s), ects = parseFloat(s.ects) || 0;
+      const pq = perQ.find(x => x.q === s.quatri);
+      ectsTotal += ects; pq.count++; pq.ects += ects;
+      if (st.final) {
+        done.push({ sigla: (s.sigla || '').trim(), fullName: (s.fullName || '').trim(), grade: st.grade });
+        pq.grades.push(st.grade);
+        if (st.type === 'pass' || st.type === 'compensable') { ectsPassed += ects; pq.ectsPassed += ects; }
+      } else { pending++; pq.pending++; }
+    });
+    perQ.forEach(pq => { pq.avg = wrMean(pq.grades); });
+    const sorted = [...done].sort((a, b) => b.grade - a.grade);
+    const career = CAREERS.find(c => c.id === state.career) || null;
+    return {
+      demo: false,
+      subjectsCount: subs.length, ectsTotal, ectsPassed, pending,
+      doneCount: done.length,
+      avg: wrMean(done.map(d => d.grade)),
+      best: sorted.length ? sorted[0] : null,
+      worst: sorted.length > 1 ? sorted[sorted.length - 1] : null,
+      gradeEctsDone: computeProfileStats().ectsApproved,
+      gradeEctsTotal: career ? career.totalEcts : 240,
+      perQ
+    };
+  }
+
+  function wrappedDemoData() {
+    return {
+      demo: true, subjectsCount: 11, ectsTotal: 63, ectsPassed: 51, pending: 2, doneCount: 9, avg: 7.12,
+      best: { sigla: 'PROP', fullName: 'Projecte de Programació', grade: 9.1 },
+      worst: { sigla: 'XC', fullName: 'Xarxes de Computadors', grade: 5.4 },
+      gradeEctsDone: 114, gradeEctsTotal: 240,
+      perQ: [
+        { q: '25-26 Q2', count: 6, ects: 33, ectsPassed: 33, pending: 0, avg: 6.84 },
+        { q: '26-27 Q1', count: 5, ects: 30, ectsPassed: 18, pending: 2, avg: 7.46 }
+      ]
+    };
+  }
+  function wrappedDemoFriends() {
+    return [
+      { name: 'Tu', isMe: true, avg: 7.12, ects: 51 }, { name: 'Amic A', avg: 7.8, ects: 54 },
+      { name: 'Amic B', avg: 6.9, ects: 60 }, { name: 'Amic C', avg: 6.1, ects: 42 }
+    ];
+  }
+
+  function wrappedAgg(stats) {
+    if (!stats || !stats.byQuatri) return null;
+    let ects = 0, any = false; const avgs = [];
+    WRAPPED_QUATRIS.forEach(q => {
+      const d = stats.byQuatri[q]; if (!d) return;
+      any = true; ects += d.ectsApproved || 0;
+      if (d.avgAll !== null && d.avgAll !== undefined) avgs.push(d.avgAll);
+    });
+    return any ? { ects, avg: wrMean(avgs) } : null;
+  }
+
+  // Amics: mateixes dades que la pàgina d'Amics, però només els quatrimestres del Wrapped
+  async function loadWrappedFriends(w) {
+    if (!fbUser || !window.fbDocRef) return null;
+    const myUid = fbUser.uid;
+    const snap = await window.fbGetDocs(window.fbQuery(window.fbCollection('friendships'), window.fbWhere('users', 'array-contains', myUid)));
+    const uids = [];
+    snap.forEach(d => { const data = d.data(); if (data.status === 'accepted') uids.push(data.users.find(u => u !== myUid)); });
+    if (!uids.length) return null;
+    const list = await Promise.all(uids.map(async uid => {
+      try {
+        const [p, s] = await Promise.all([window.fbGetDoc(window.fbDocRef('profiles/' + uid)), window.fbGetDoc(window.fbDocRef('profiles/' + uid + '/private/stats'))]);
+        const prof = p.exists() ? p.data() : {};
+        const agg = s.exists() ? wrappedAgg(s.data().stats) : null;
+        if (!agg) return null;
+        return { name: prof.displayName || prof.username || '?', isMe: false, avg: agg.avg, ects: agg.ects };
+      } catch (e) { return null; }
+    }));
+    const others = list.filter(Boolean);
+    if (!others.length) return null;
+    return [{ name: 'Tu', isMe: true, avg: w.avg, ects: w.ectsPassed }, ...others];
+  }
+
+  function wrappedSlides(w, friends) {
+    const S = [];
+    const e = escapeHtml;
+    const hasAvg = w.avg !== null;
+
+    S.push({ c: 'intro', h:
+      '<div class="wr-k wr-pop">FiberCalc Wrapped</div><div class="wr-huge wr-pop">2026</div>' +
+      '<p class="wr-p wr-pop">El teu any a la FIB, en números.</p><div class="wr-hint wr-pop">Toca per continuar</div>' });
+
+    const chips = w.perQ.filter(p => p.count).map(p =>
+      '<div class="wr-chip wr-pop"><b>' + e(p.q) + '</b><span>' + p.count + ' assig. · ' + wrE(p.ects) + ' ECTS</span></div>').join('');
+    S.push({ c: 'mat', h:
+      '<div class="wr-k wr-pop">Matrícula</div><div class="wr-big wr-pop"><span class="wr-count">' + w.subjectsCount + '</span></div>' +
+      '<p class="wr-p wr-pop">assignatures matriculades aquest any, ' + wrE(w.ectsTotal) + ' ECTS en total.</p><div class="wr-chips">' + chips + '</div>' });
+
+    if (hasAvg) {
+      S.push({ c: 'avg', h:
+        '<div class="wr-k wr-pop">Nota mitjana</div><div class="wr-big wr-pop ' + (w.avg >= 5 ? 'ok' : 'bad') + '"><span class="wr-count">' + fmt(w.avg) + '</span></div>' +
+        '<p class="wr-p wr-pop">sobre ' + w.doneCount + ' assignatures ja tancades.</p>' +
+        (w.pending ? '<p class="wr-note wr-pop">Encara en tens ' + w.pending + ' en joc: els finals de gener poden moure-la.</p>' : '') });
+    }
+
+    if (w.best && w.worst) {
+      const card = (lbl, x, cls) => '<div class="wr-sub ' + cls + ' wr-pop"><div class="wr-sub-l">' + lbl + '</div><div class="wr-sub-n">' + e(x.sigla || '—') + '</div>' +
+        '<div class="wr-sub-f">' + e(x.fullName) + '</div><div class="wr-sub-g">' + fmt(x.grade) + '</div></div>';
+      S.push({ c: 'bw', h:
+        '<div class="wr-k wr-pop">Extrems</div>' + card('La teva millor', w.best, 'ok') + card('La que més t\'ha costat', w.worst, 'bad') });
+    }
+
+    const pct = Math.max(0, Math.min(1, w.gradeEctsDone / (w.gradeEctsTotal || 240)));
+    const R = 74, C = 2 * Math.PI * R;
+    S.push({ c: 'ects', h:
+      '<div class="wr-k wr-pop">Progrés del grau</div>' +
+      '<div class="wr-ring wr-pop"><svg viewBox="0 0 180 180" aria-hidden="true"><circle cx="90" cy="90" r="' + R + '" class="wr-ring-bg"/>' +
+      '<circle cx="90" cy="90" r="' + R + '" class="wr-ring-fg" stroke-dasharray="' + C.toFixed(1) + '" stroke-dashoffset="' + (C * (1 - pct)).toFixed(1) + '" transform="rotate(-90 90 90)"/></svg>' +
+      '<div class="wr-ring-t"><span class="wr-count">' + Math.round(pct * 100) + '</span>%</div></div>' +
+      '<p class="wr-p wr-pop">' + wrE(w.gradeEctsDone) + ' de ' + w.gradeEctsTotal + ' ECTS aprovats.<br>Aquest any n\'has sumat <b>' + wrE(w.ectsPassed) + '</b>.</p>' });
+
+    const q1 = w.perQ[0], q2 = w.perQ[1];
+    if (q1.avg !== null && q2.avg !== null) {
+      const d = q2.avg - q1.avg, up = d > 0.005, same = Math.abs(d) <= 0.005;
+      const bar = p => '<div class="wr-bar wr-pop"><div class="wr-bar-v">' + fmt(p.avg) + '</div><div class="wr-bar-c"><i style="height:' + Math.round(p.avg * 10) + '%"></i></div><div class="wr-bar-q">' + e(p.q) + '</div></div>';
+      S.push({ c: 'evo', h:
+        '<div class="wr-k wr-pop">Evolució</div><div class="wr-bars2">' + bar(q1) + bar(q2) + '</div>' +
+        '<p class="wr-p wr-pop">' + (same ? 'Mitjana igual que el quatrimestre anterior.' : (up ? 'Has pujat ' : 'Has baixat ') + '<b>' + fmt(Math.abs(d)) + '</b> punts respecte al quatrimestre anterior.') + '</p>' +
+        (q2.pending ? '<p class="wr-note wr-pop">De moment: al Q1 encara falten notes.</p>' : '') });
+    }
+
+    if (friends && friends.length > 1) {
+      const byAvg = [...friends].filter(f => f.avg !== null).sort((a, b) => b.avg - a.avg);
+      const byEcts = [...friends].sort((a, b) => b.ects - a.ects);
+      const posA = byAvg.findIndex(f => f.isMe) + 1, posE = byEcts.findIndex(f => f.isMe) + 1;
+      const rows = byAvg.slice(0, 4).map((f, i) => '<div class="wr-row wr-pop' + (f.isMe ? ' me' : '') + '"><span>' + (i + 1) + '</span><b>' + e(f.name) + '</b><em>' + fmt(f.avg) + '</em></div>').join('');
+      S.push({ c: 'fr', h:
+        '<div class="wr-k wr-pop">Entre amics</div>' +
+        (posA ? '<div class="wr-big sm wr-pop">#<span class="wr-count">' + posA + '</span></div><p class="wr-p wr-pop">en nota mitjana de ' + friends.length + ' (aquest any).</p>' : '') +
+        '<div class="wr-rows">' + rows + '</div>' +
+        '<p class="wr-note wr-pop">I el #' + posE + ' en ECTS aprovats aquest any.</p>' });
+    }
+
+    S.push({ c: 'out', h:
+      '<div class="wr-k wr-pop">El teu 2026</div>' +
+      '<div class="wr-sum wr-pop"><div><b>' + w.subjectsCount + '</b><span>assignatures</span></div><div><b>' + wrE(w.ectsPassed) + '</b><span>ECTS aprovats</span></div>' +
+      '<div><b>' + (hasAvg ? fmt(w.avg) : '—') + '</b><span>mitjana</span></div></div>' +
+      '<p class="wr-p wr-pop">Gràcies per fer servir FiberCalc. Ànims amb els finals!</p>' +
+      '<div class="wr-actions wr-pop"><button type="button" class="wr-btn" onclick="closeWrapped()">Tanca</button><button type="button" class="wr-btn ghost" onclick="wrappedGo(0)">Torna-ho a veure</button></div>' });
+    return S;
+  }
+
+  function wrappedShow(i) {
+    const u = wrappedUi; if (!u) return;
+    u.idx = Math.max(0, Math.min(u.slides.length - 1, i));
+    const s = u.slides[u.idx];
+    const stage = document.getElementById('wr-stage');
+    stage.className = 'wr-stage wr-' + s.c;
+    stage.innerHTML = '<div class="wr-slide">' + s.h + '</div>';
+    document.querySelectorAll('#wr-prog i').forEach((el, k) => el.className = k < u.idx ? 'done' : (k === u.idx ? 'on' : ''));
+    if (!REDUCED_MOTION) stage.querySelectorAll('.wr-count').forEach(animateCountUp);
+  }
+  window.wrappedGo = function(i) { wrappedShow(i); };
+  function wrappedNext() { if (wrappedUi && wrappedUi.idx < wrappedUi.slides.length - 1) wrappedShow(wrappedUi.idx + 1); else window.closeWrapped(); }
+  function wrappedPrev() { if (wrappedUi) wrappedShow(wrappedUi.idx - 1); }
+
+  window.openWrapped = async function() {
+    if (wrappedUi) return;
+    const demo = wrappedIsDemo();
+    const w = demo ? wrappedDemoData() : computeWrapped();
+    if (!w) { if (window.showToast) window.showToast('Encara no tens assignatures del 2026'); return; }
+    const prevFocus = document.activeElement;
+    const root = document.createElement('div');
+    root.id = 'wr-overlay'; root.className = 'wr-overlay';
+    root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', 'FiberCalc Wrapped 2026');
+    root.innerHTML = '<div class="wr-card" tabindex="-1"><div class="wr-prog" id="wr-prog"></div>' +
+      '<button type="button" class="wr-x" aria-label="Tanca" onclick="closeWrapped()"><i class="ti ti-x"></i></button>' +
+      (demo ? '<div class="wr-demo">Dades de demostració</div>' : '') +
+      '<div class="wr-stage" id="wr-stage"><div class="wr-loading"><i class="ti ti-loader-2"></i></div></div>' +
+      '<button type="button" class="wr-tap prev" aria-label="Anterior"></button><button type="button" class="wr-tap next" aria-label="Següent"></button></div>';
+    document.body.appendChild(root);
+    document.body.classList.add('wr-open');
+    wrappedUi = { slides: [], idx: 0, prevFocus };
+    root.querySelector('.wr-tap.prev').onclick = wrappedPrev;
+    root.querySelector('.wr-tap.next').onclick = wrappedNext;
+    root.addEventListener('click', ev => { if (ev.target === root) window.closeWrapped(); });
+    wrappedUi.onKey = ev => {
+      if (ev.key === 'Escape') window.closeWrapped();
+      else if (ev.key === 'ArrowRight' || ev.key === ' ') { ev.preventDefault(); wrappedNext(); }
+      else if (ev.key === 'ArrowLeft') wrappedPrev();
+    };
+    document.addEventListener('keydown', wrappedUi.onKey);
+    root.querySelector('.wr-card').focus();
+
+    let friends = null;
+    try {
+      friends = demo ? wrappedDemoFriends() : await Promise.race([loadWrappedFriends(w), new Promise(r => setTimeout(() => r(null), 2500))]);
+    } catch (err) { friends = null; }
+    if (!wrappedUi) return; // tancat mentre carregava
+    wrappedUi.slides = wrappedSlides(w, friends);
+    document.getElementById('wr-prog').innerHTML = wrappedUi.slides.map(() => '<i></i>').join('');
+    wrappedShow(0);
+  };
+
+  window.closeWrapped = function() {
+    const u = wrappedUi; if (!u) return;
+    document.removeEventListener('keydown', u.onKey);
+    const o = document.getElementById('wr-overlay'); if (o) o.remove();
+    document.body.classList.remove('wr-open');
+    wrappedUi = null;
+    try { localStorage.setItem(WRAPPED_DISMISS_KEY, '1'); } catch (e) {}
+    renderWrappedBanner();
+    if (u.prevFocus && u.prevFocus.focus) u.prevFocus.focus();
+  };
+
+  window.dismissWrappedBanner = function() {
+    try { localStorage.setItem(WRAPPED_DISMISS_KEY, '1'); } catch (e) {}
+    renderWrappedBanner();
+  };
+
+  // Banner desplegable a dalt de la pàgina de notes + botó fix a la barra superior
+  function renderWrappedBanner() {
+    const root = document.getElementById('wrapped-banner-root');
+    const btn = document.getElementById('wrapped-btn');
+    const available = wrappedIsDemo() || state.subjects.some(s => WRAPPED_QUATRIS.includes(s.quatri));
+    if (btn) btn.style.display = available ? '' : 'none';
+    if (!root) return;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem(WRAPPED_DISMISS_KEY) === '1' && !wrappedIsDemo(); } catch (e) {}
+    const show = available && !dismissed;
+    const cur = root.firstElementChild;
+    if (!show) {
+      if (cur) { cur.classList.remove('open'); setTimeout(() => { if (!root.querySelector('.wr-banner.open')) root.innerHTML = ''; }, REDUCED_MOTION ? 0 : 400); }
+      return;
+    }
+    if (cur) return; // ja és visible
+    root.innerHTML = '<div class="wr-banner"><div class="wr-banner-clip"><div class="wr-banner-in">' +
+      '<div class="wr-banner-ic"><i class="ti ti-sparkles"></i></div>' +
+      '<div class="wr-banner-tx"><div class="wr-banner-t">El teu Wrapped 2026 ja està disponible</div>' +
+      '<div class="wr-banner-s">Repassa el teu any a la FIB: assignatures, notes, ECTS i amics.</div></div>' +
+      '<button type="button" class="wr-banner-cta" onclick="openWrapped()">Veure\'l</button>' +
+      '<button type="button" class="wr-banner-x" onclick="dismissWrappedBanner()" aria-label="Amaga"><i class="ti ti-x"></i></button>' +
+      '</div></div></div>';
+    const b = root.firstElementChild;
+    if (REDUCED_MOTION) b.classList.add('open'); else requestAnimationFrame(() => requestAnimationFrame(() => b.classList.add('open')));
+  }
+  // ============ FI WRAPPED ============
 
   function initFirebaseFlow() {
     if (!window.firebaseReady) {

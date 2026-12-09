@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#0EBB80">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.47.0/tabler-icons.min.css">
-<link rel="stylesheet" href="styles.css?v=32">
+<link rel="stylesheet" href="styles.css?v=33">
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/12.14.0/firebase-app.js";
   import { getAuth, initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence, browserPopupRedirectResolver, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.14.0/firebase-auth.js";
@@ -98,11 +98,13 @@
         </button>
         <div class="user-menu" id="user-menu"></div>
       </div>
+      <button class="icon-action" id="wrapped-btn" onclick="openWrapped()" aria-label="El meu Wrapped 2026" title="El meu Wrapped 2026" style="display:none;"><i class="ti ti-sparkles"></i></button>
       <button class="icon-action" id="reorder-btn" onclick="toggleReorder()" aria-label="Reordenar" title="Reordenar assignatures"><i class="ti ti-arrows-sort"></i></button>
       <button class="icon-action" onclick="toggleTheme()" aria-label="Canviar tema" title="Canviar tema"><i class="ti ti-moon" id="theme-icon"></i></button>
       <button class="btn-add" onclick="openModal()" aria-label="Nova assignatura"><i class="ti ti-plus"></i><span class="btn-label">Nova assignatura</span></button>
     </div>
   </header>
+  <div id="wrapped-banner-root"></div>
   <section class="hero" id="hero">
     <svg class="hero-fib" viewBox="0 0 560 250" preserveAspectRatio="xMaxYMax slice" fill="none" stroke="#fff" stroke-linecap="round" aria-hidden="true"><path d="M0 250C140 170 330 90 560 70" stroke-width="2" opacity=".5"/><path d="M40 270C180 200 360 130 560 125" stroke-width="1.6" opacity=".4"/><path d="M120 275C250 225 400 180 560 180" stroke-width="1.3" opacity=".3"/><circle cx="548" cy="70" r="5" fill="#fff" stroke="none" opacity=".8"/><circle cx="548" cy="125" r="4" fill="#fff" stroke="none" opacity=".7"/><circle cx="548" cy="180" r="3.4" fill="#fff" stroke="none" opacity=".6"/></svg>
     <div class="hello">
@@ -153,7 +155,7 @@
 </div>
 <script src="plantilles-gei.js?v=2"></script>
 <script src="horaris-gei.js?v=1"></script>
-<script src="app.js?v=30"></script>
+<script src="app.js?v=31"></script>
 <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "659326960a5c48119cbe1a596c27af58"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
