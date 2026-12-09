@@ -3169,7 +3169,7 @@
   // ============ WRAPPED 2026 ============
   // Resum de l'any 2026: Q2 del curs 25-26 (feb-jun) + Q1 del curs 26-27 (set-gen, encara en curs)
   const WRAPPED_QUATRIS = ['25-26 Q2', '26-27 Q1'];
-  const WRAPPED_DISMISS_KEY = 'fibercalc-wrapped-2026-dismissed';
+  const WRAPPED_DISMISS_KEY = 'fibercalc-wrapped-2026-banner-hidden'; // només s'amaga amb la X del banner, mai en tancar el Wrapped
   let wrappedUi = null; // { slides, idx, onKey }
 
   function wrappedIsDemo() { return /[?&]wrapped=demo\b/.test(location.search); }
@@ -3387,8 +3387,6 @@
     const o = document.getElementById('wr-overlay'); if (o) o.remove();
     document.body.classList.remove('wr-open');
     wrappedUi = null;
-    try { localStorage.setItem(WRAPPED_DISMISS_KEY, '1'); } catch (e) {}
-    renderWrappedBanner();
     if (u.prevFocus && u.prevFocus.focus) u.prevFocus.focus();
   };
 
