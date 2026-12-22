@@ -146,14 +146,16 @@
     }
   }
 
+  let careerDraft = null; // carrera triada al formulari, encara sense desar
   window.openCareerModal = function() {
+    careerDraft = state.career;
     const root = document.getElementById('modal-root');
     let lastSchool = null;
     const optionsHtml = CAREERS.map(c => {
-      const cls = c.id === state.career ? 'career-option selected' : 'career-option';
+      const cls = c.id === careerDraft ? 'career-option selected' : 'career-option';
       const heading = c.school !== lastSchool && c.school ? '<div class="career-school">' + escapeHtml(c.school.replace(' - UPC', '')) + '</div>' : '';
       lastSchool = c.school;
-      return heading + '<div class="' + cls + '" onclick="selectCareer(\'' + c.id + '\')"><strong>' + escapeHtml(c.short) + '</strong> — ' + escapeHtml(c.name) + '</div>';
+      return heading + '<div class="' + cls + '" data-career="' + c.id + '" onclick="selectCareer(\'' + c.id + '\')"><strong>' + escapeHtml(c.short) + '</strong> — ' + escapeHtml(c.name) + '</div>';
     }).join('');
     root.innerHTML =
       '<div class="modal-bg" onclick="if(event.target===this)closeCareerModal()">' +
@@ -174,19 +176,18 @@
   window.saveCareerModal = function() {
     const u = document.getElementById('modal-username');
     if (u) state.userName = u.value.trim();
+    state.career = careerDraft;
     save();
     closeCareerModal();
     renderCareerTag();
     updateGreeting();
+    render();
   };
 
   window.selectCareer = function(id) {
-    state.career = id;
-    // Capturar el nom abans de re-renderitzar
-    const u = document.getElementById('modal-username');
-    if (u) state.userName = u.value.trim();
-    // Re-renderitzar el modal per mostrar la nova seleccio
-    openCareerModal();
+    careerDraft = id;
+    // Només es marca l'opció: així no es perd el nom escrit ni la posició de la llista
+    document.querySelectorAll('.career-option').forEach(el => el.classList.toggle('selected', el.dataset.career === id));
   };
 
   window.closeCareerModal = function() {
@@ -248,7 +249,7 @@
     return { num: idx + 1, total: sameGroup.length };
   }
 
-  // Per a una sigla, retorna l'assignatura que aporta ECTS (la primera aprovada o compensable)
+  // Per a una sigla, retorna l'assignatura que aporta ECTS (la primera aprovada; les compensables no)
   // Si cap aprovada, retorna null
   function getEctsContributor(sigla) {
     if (!sigla) return null;
@@ -257,10 +258,10 @@
     if (group.length === 0) return null;
     // Ordenat per quatri antic -> nou
     const sorted = [...group].sort((a, b) => QUATRIS.indexOf(b.quatri) - QUATRIS.indexOf(a.quatri));
-    // Trobar la primera aprovada/compensable
+    // Trobar la primera aprovada
     for (const s of sorted) {
       const st = getStatus(s);
-      if (st.final && (st.type === 'pass' || st.type === 'compensable')) return s;
+      if (st.final && st.type === 'pass') return s;
     }
     return null;
   }
@@ -285,6 +286,13 @@
     return st.type;
   }
 
+  // Mitjana ponderada pels ECTS. items: [{ g: nota, e: ECTS }]
+  function mitjanaPonderada(items) {
+    let suma = 0, pes = 0;
+    items.forEach(x => { const e = parseFloat(x.e) || 0; suma += x.g * e; pes += e; });
+    return pes > 0 ? suma / pes : null;
+  }
+
   function computeProfileStats() {
     const subjects = state.subjects || [];
     const seenSiglas = new Set();
@@ -299,15 +307,15 @@
       const q = s.quatri || '';
 
       if (st.final && g !== null) {
-        allGrades.push(g);
-        if (st.type === 'pass' || st.type === 'compensable') passedGrades.push(g);
+        allGrades.push({ g, e: ects });
+        if (st.type === 'pass') passedGrades.push({ g, e: ects });
       }
 
       const sig = (s.sigla || s.name || '').trim().toUpperCase();
       if (!(sig && seenSiglas.has(sig))) {
         if (sig) seenSiglas.add(sig);
         totalEcts += ects;
-        const contributor = sig ? getEctsContributor(sig) : (st.final && (st.type === 'pass' || st.type === 'compensable') ? s : null);
+        const contributor = sig ? getEctsContributor(sig) : (st.final && st.type === 'pass' ? s : null);
         if (contributor) passedEcts += ects;
       }
 
@@ -315,16 +323,16 @@
         if (!byQuatri[q]) byQuatri[q] = { allGrades: [], passedGrades: [], ectsTotal: 0, ectsApproved: 0 };
         byQuatri[q].ectsTotal += ects;
         if (st.final && g !== null) {
-          byQuatri[q].allGrades.push(g);
-          if (st.type === 'pass' || st.type === 'compensable') {
-            byQuatri[q].passedGrades.push(g);
+          byQuatri[q].allGrades.push({ g, e: ects });
+          if (st.type === 'pass') {
+            byQuatri[q].passedGrades.push({ g, e: ects });
             byQuatri[q].ectsApproved += ects;
           }
         }
       }
     });
 
-    const avg = arr => arr.length ? Math.round((arr.reduce((a,b)=>a+b,0) / arr.length) * 100) / 100 : null;
+    const avg = arr => { const m = mitjanaPonderada(arr); return m === null ? null : Math.round(m * 100) / 100; };
 
     const byQuatriOut = {};
     Object.keys(byQuatri).forEach(q => {
@@ -559,7 +567,6 @@
     const grid = document.getElementById('grid');
     const filtered = getFiltered();
     updateOverall();
-    renderWrappedBanner();
     if (state.subjects.length === 0) {
       grid.innerHTML = '<div class="grid-empty">Encara no tens cap assignatura.<br>Comença afegint-ne una.</div>';
       renderDashboard();
@@ -649,15 +656,16 @@
     const dash = document.getElementById('dashboard');
     if (state.subjects.length === 0) { dash.innerHTML = ''; return; }
 
-    let total = filtered.length, passed = 0, pending = 0;
+    let total = filtered.length, passed = 0, compensables = 0, pending = 0;
     let grades = [];
 
     filtered.forEach(s => {
       const g = calcGrade(s);
       const status = getStatus(s);
-      if (g !== null && status.final) grades.push(g);
+      if (g !== null && status.final) grades.push({ g, e: s.ects });
       if (status.final) {
-        if (status.type === 'pass' || status.type === 'compensable') passed++;
+        if (status.type === 'pass') passed++;
+        else if (status.type === 'compensable') compensables++;
       } else {
         pending++;
       }
@@ -673,7 +681,7 @@
       const ects = parseFloat(s.ects) || 0;
       totalEcts += ects;
       // Per ECTS aprovats: si alguna de les matricules d'aquesta sigla ha aprovat, sumar ects
-      const contributor = sig ? getEctsContributor(sig) : (getStatus(s).type === 'pass' || getStatus(s).type === 'compensable' ? s : null);
+      const contributor = sig ? getEctsContributor(sig) : (getStatus(s).type === 'pass' ? s : null);
       if (contributor) passedEcts += ects;
     });
 
@@ -705,13 +713,13 @@
         const st = getStatus(firstAttempt);
         if (st.final) {
           firstTryTotal++;
-          if (st.type === 'pass' || st.type === 'compensable') firstTryPassed++;
+          if (st.type === 'pass') firstTryPassed++;
         }
       });
       firstTryPct = firstTryTotal > 0 ? Math.round((firstTryPassed / firstTryTotal) * 100) : 0;
     }
 
-    const avg = grades.length > 0 ? grades.reduce((a,b)=>a+b,0) / grades.length : null;
+    const avg = mitjanaPonderada(grades);
     const avgText = avg !== null ? fmt(avg) : '—';
     const fmtEcts = (n) => { const r = Math.round(n * 10) / 10; return r % 1 === 0 ? String(r) : r.toFixed(1); };
 
@@ -726,10 +734,10 @@
         prevSubjects.forEach(s => {
           const g = calcGrade(s);
           const st = getStatus(s);
-          if (g !== null && st.final) prevGrades.push(g);
+          if (g !== null && st.final) prevGrades.push({ g, e: s.ects });
         });
         if (prevGrades.length > 0) {
-          const prevAvg = prevGrades.reduce((a,b)=>a+b,0) / prevGrades.length;
+          const prevAvg = mitjanaPonderada(prevGrades);
           const diff = avg - prevAvg;
           let cls, icon, sign;
           if (Math.abs(diff) < 0.05) { cls = 'same'; icon = 'ti-minus'; sign = ''; }
@@ -754,7 +762,7 @@
       const sig = (s.sigla || s.name || '').trim().toUpperCase();
       if (sig && seenAll.has(sig)) return;
       if (sig) seenAll.add(sig);
-      const contributor = sig ? getEctsContributor(sig) : (getStatus(s).type === 'pass' || getStatus(s).type === 'compensable' ? s : null);
+      const contributor = sig ? getEctsContributor(sig) : (getStatus(s).type === 'pass' ? s : null);
       if (contributor) careerPassed += parseFloat(s.ects) || 0;
     });
     const careerDef = state.career ? CAREERS.find(c => c.id === state.career) : null;
@@ -767,7 +775,7 @@
     cards += '<div class="st">' +
         '<div class="l"><i class="ti ti-chart-line"></i>Mitjana</div>' +
         '<div class="v">' + avgText + deltaHtml + '</div>' +
-        '<div class="s">' + (grades.length > 0 ? plural(grades.length, 'finalitzada', 'finalitzades') : 'Apareixerà amb la primera assignatura finalitzada') + '</div>' +
+        '<div class="s">' + (grades.length > 0 ? plural(grades.length, 'finalitzada', 'finalitzades') + ' · ponderada per ECTS' : 'Apareixerà amb la primera assignatura finalitzada') + '</div>' +
       '</div>';
     cards += '<div class="st">' +
         '<div class="l"><i class="ti ti-school"></i>ECTS aprovats</div>' +
@@ -781,6 +789,7 @@
         '</div>' +
       '</div>';
     const progressBits = [];
+    if (compensables > 0) progressBits.push(plural(compensables, 'compensable', 'compensables'));
     if (inProgress > 0) progressBits.push(inProgress + ' en curs');
     if (notStarted > 0) progressBits.push(notStarted + ' per començar');
     cards += '<div class="st">' +
@@ -1207,7 +1216,8 @@
     const totalW = currentEval.parts.reduce((a,p) => a + (parseFloat(p.weight) || 0), 0);
     const warnContainer = document.getElementById('warn-root');
     if (!warnContainer) return;
-    warnContainer.innerHTML = totalW < 100 ? '<div class="warn">⚠ La suma dels percentatges és ' + fmt(totalW) + '% (ha de ser ≥ 100%)</div>' : '';
+    const falta = totalW < 99.99, sobra = totalW > 100.01;
+    warnContainer.innerHTML = falta || sobra ? '<div class="warn">⚠ La suma dels percentatges és ' + fmt(totalW) + '% (' + (sobra ? 'com a màxim 100%' : 'ha de ser 100%') + ')</div>' : '';
   }
 
   function renderModal() {
@@ -1411,7 +1421,18 @@
         return;
       }
       const tw = ev.parts.reduce((a,p) => a + (parseFloat(p.weight) || 0), 0);
-      if (tw < 100) {
+      if (tw > 100.01) {
+        if (modalActiveEval !== ev.id) {
+          modalActiveEval = ev.id;
+          renderEvalTabs();
+          renderEvalContent();
+        }
+        updateWarn();
+        const primer = document.querySelector('#parts-edit input[data-field="weight"]');
+        if (primer) showFieldError(primer, 'La suma dels pesos és ' + fmt(tw) + '%. Com a màxim ha de ser 100%.');
+        return;
+      }
+      if (tw < 99.99) {
         if (!confirm('La suma de "' + ev.name + '" és ' + fmt(tw) + '%. Vols desar igualment?')) return;
       }
     }
@@ -1505,10 +1526,11 @@
             '<h4>Notes i càlculs</h4><p>Els càlculs són orientatius i es fan amb el que tu hi escrius. No substitueixen les qualificacions oficials ni el que diguin les guies docents de cada assignatura.</p>' +
             '<h4>Les teves dades</h4><p>Les notes, esdeveniments, horari i perfil es guarden al teu navegador. Si inicies sessió amb Google, també es copien al núvol (Google Firebase) per sincronitzar-les entre dispositius.</p>' +
             '<h4>Estadístiques de visites</h4><p>Fem servir Cloudflare Web Analytics per saber quantes persones visiten la web. No utilitza cookies ni et segueix entre webs, i només recull dades agregades (pàgines vistes, país, tipus de dispositiu).</p>' +
-            '<h4>Amics</h4><p>Si afegeixes amics, ells només poden veure les teves estadístiques generals (mitjana, ECTS aprovats i mitjana per quatrimestre) i quan aproves una assignatura (sigla i nota). No veuen la resta de les teves notes. Pots eliminar un amic quan vulguis des de Amics.</p>' +
+            '<h4>Amics</h4><p>Si afegeixes amics, ells només poden veure les teves estadístiques generals (mitjana, ECTS aprovats i mitjana per quatrimestre). No veuen les notes de cada assignatura. Pots eliminar un amic quan vulguis des de Amics.</p>' +
             '<h4>Contacte</h4><p>Per a qualsevol dubte, error o per demanar que s\'elimini alguna dada, escriu a <a href="mailto:contacte@fibercalc.cat">contacte@fibercalc.cat</a>.</p>' +
             '<h4>Sense garanties</h4><p>L\'eina s\'ofereix tal com és, sense garanties de cap mena. Fes una còpia de les teves notes importants.</p>' +
           '</div>' +
+          '<p style="margin:0;font-size:13px;"><a href="privacitat.html">Política de privacitat completa</a></p>' +
           '<div class="modal-actions"><button class="btn btn-primary" onclick="closeModal()">Entesos</button></div>' +
         '</div>' +
       '</div>';
@@ -2044,7 +2066,7 @@
     if (activeStatsScope === 'passed') {
       filtered = filtered.filter(s => {
         const st = getStatus(s);
-        return st.final && (st.type === 'pass' || st.type === 'compensable');
+        return st.final && st.type === 'pass';
       });
     }
 
@@ -2073,11 +2095,11 @@
       const g = calcGrade(s);
       const status = getStatus(s);
       if (status.final) {
-        finalGrades.push(g);
+        finalGrades.push({ g, e: ects });
         allGraded.push({ sigla: s.sigla || s.name || '', name: s.fullName || s.sigla || '', grade: g, color: getColor(s.color).bg, status: status.type, quatri: s.quatri });
         if (status.type === 'pass' || status.type === 'compensable') {
           counts[status.type]++;
-          passedEcts += ects;
+          if (status.type === 'pass') passedEcts += ects;
         } else {
           counts.fail++;
         }
@@ -2090,7 +2112,7 @@
       }
     });
 
-    const avgFinal = finalGrades.length > 0 ? (finalGrades.reduce((a,b)=>a+b,0) / finalGrades.length) : null;
+    const avgFinal = mitjanaPonderada(finalGrades);
 
     // Carrer ECTS totals
     const career = state.career ? CAREERS.find(c => c.id === state.career) : null;
@@ -2106,18 +2128,18 @@
         const st = getStatus(s);
         if (!st.final) return;
         if (!byQ[s.quatri]) byQ[s.quatri] = { grades: [], ects: 0, passedEcts: 0, subs: [] };
-        byQ[s.quatri].grades.push(g);
+        byQ[s.quatri].grades.push({ g, e: s.ects });
         byQ[s.quatri].subs.push({ g, color: getColor(s.color).bg, sigla: s.sigla || s.name || '' });
         const e = parseFloat(s.ects) || 0;
         byQ[s.quatri].ects += e;
-        if (st.type === 'pass' || st.type === 'compensable') byQ[s.quatri].passedEcts += e;
+        if (st.type === 'pass') byQ[s.quatri].passedEcts += e;
       });
       // Ordenar per quatri (mes antic primer per acumulats)
       const sortedQuatris = Object.keys(byQ).sort((a,b) => QUATRIS.indexOf(b) - QUATRIS.indexOf(a));
       let acc = 0;
       sortedQuatris.forEach(q => {
         const d = byQ[q];
-        const avg = d.grades.length > 0 ? (d.grades.reduce((a,b)=>a+b,0) / d.grades.length) : null;
+        const avg = mitjanaPonderada(d.grades);
         acc += d.passedEcts;
         quatriData.push({ quatri: q, avg, ects: d.ects, passedEcts: d.passedEcts, accEcts: acc, subs: d.subs });
       });
@@ -2140,7 +2162,7 @@
       if (sig && seenSiglasCar.has(sig)) return;
       if (sig) seenSiglasCar.add(sig);
       const contributor = sig ? getEctsContributor(sig) : null;
-      const directOk = !sig && (() => { const st = getStatus(s); return st.final && (st.type === 'pass' || st.type === 'compensable'); })();
+      const directOk = !sig && (() => { const st = getStatus(s); return st.final && st.type === 'pass'; })();
       if (contributor || directOk) careerPassed += parseFloat(s.ects) || 0;
     });
     const careerPct = Math.min(100, (careerPassed / careerEcts) * 100);
@@ -2164,7 +2186,7 @@
     const worst = qd.length > 1 ? qd.reduce((m, q) => q.avg < m.avg ? q : m, qd[0]) : null;
     const careerSegs = quatriData.filter(q => q.passedEcts > 0).map((q, i, arr) => '<i style="flex:' + q.passedEcts + ';opacity:' + (1 - 0.6 * (arr.length - 1 - i) / Math.max(arr.length - 1, 1)).toFixed(2) + '"></i>').join('');
     const remaining = Math.max(careerEcts - careerPassed, 0);
-    const passedCount = counts.pass + counts.compensable;
+    const passedCount = counts.pass;
     const totalAll = counts.pass + counts.compensable + counts.fail + counts.pending;
     html += '<div class="st-kpis">' +
       '<div class="st-card st-kpi"><span class="st-k">Mitjana</span><div class="st-big ' + gtone(avgFinal) + '">' + (avgFinal !== null ? fmt(avgFinal) : '—') + '</div>' + deltaHtml +
@@ -2460,103 +2482,243 @@
     }
   }
 
-  // Quan el state local canvia i estem logged in, escrivim al nᅵvol amb debounce
-  function scheduleCloudSave() {
-    if (!fbUser) return;
-    if (pendingCloudSave) clearTimeout(pendingCloudSave);
-    pendingCloudSave = setTimeout(async () => {
-      try {
-        const ref = window.fbDocRef('users/' + fbUser.uid);
-        // Guardem un snapshot del state actual
-        await window.fbSetDoc(ref, {
-          subjects: state.subjects || [],
-          events: state.events || [],
-          schedules: state.schedules || {},
-          career: state.career || null,
-          userName: state.userName || '',
-          username: state.username || '',
-          updatedAt: Date.now()
-        });
-        await syncProfile();
-      } catch (err) {
-        console.error('Cloud save failed', err);
-      }
-      pendingCloudSave = null;
-    }, 1200);
+  // ========= SINCRONITZACIÓ AL NÚVOL =========
+  // De cada dispositiu es recorda de quina versió del núvol surten les dades (base)
+  // i si té canvis que encara no s'hi han pujat (dirty). Així mai es trepitja res sense preguntar.
+  const SYNC_KEY = 'fibercalc-sync';
+  let cloudReady = false; // fins que no s'ha llegit el núvol no s'hi escriu res
+  let cloudBase = 0;      // updatedAt de la versió del núvol que té aquesta pestanya
+  let dirty = false;      // hi ha canvis d'aquesta pestanya pendents de pujar
+  let revisio = 0;        // puja a cada canvi local
+  let pushing = false;
+  let pushAgain = false;
+
+  function readSync() { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch (e) { return {}; } }
+  function writeSync(canvis) { try { localStorage.setItem(SYNC_KEY, JSON.stringify(Object.assign(readSync(), canvis))); } catch (e) {} }
+
+  // Les mateixes dades escrites sempre en el mateix ordre, per poder-les comparar
+  function ordenat(v) {
+    if (Array.isArray(v)) return v.map(ordenat);
+    if (v && typeof v === 'object') {
+      const o = {};
+      Object.keys(v).sort().forEach(k => { if (v[k] !== undefined) o[k] = ordenat(v[k]); });
+      return o;
+    }
+    return v;
+  }
+  function dataKey(d) {
+    return JSON.stringify(ordenat([d.subjects || [], d.events || [], d.schedules || {}, d.career || null, d.userName || '']));
   }
 
-  // Sobreescrivim save() per encadenar tambᅵ cloud
-  const _origSave = save;
-  save = function() {
-    _origSave();
-    scheduleCloudSave();
-  };
+  function marcaSincronitzat(uid, updatedAt) {
+    cloudBase = updatedAt;
+    dirty = false;
+    writeSync({ uid: uid, base: updatedAt, dirty: false });
+  }
 
-  async function handleAuthChanged(user) {
-    fbUser = user;
-    updateUserUI();
-    if (!user) {
-      if (activePage === 'friends') renderFriends();
-      return;
+  function applyCloud(uid, cloud) {
+    state.subjects = cloud.subjects || [];
+    state.events = cloud.events || [];
+    state.schedules = cloud.schedules || state.schedules || {};
+    state.career = cloud.career === 'gcd' ? 'gced' : (cloud.career !== undefined ? cloud.career : null);
+    state.userName = cloud.userName || '';
+    state.username = cloud.username || '';
+    _origSave();
+    marcaSincronitzat(uid, cloud.updatedAt || 0);
+  }
+
+  function refreshViews() {
+    renderCareerTag();
+    updateGreeting();
+    renderFilters();
+    render();
+    if (activePage === 'stats') renderStats();
+    if (activePage === 'calendar') renderCalendar();
+    if (activePage === 'schedule') renderSchedule();
+    if (activePage === 'friends') renderFriends();
+  }
+
+  // Finestra per triar versió. Retorna true si es vol la del núvol.
+  function askConflict(cloud) {
+    return new Promise(resolve => {
+      const n = x => x + (x === 1 ? ' assignatura' : ' assignatures');
+      const quan = cloud.updatedAt ? new Date(cloud.updatedAt).toLocaleString('ca-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      const box = document.createElement('div');
+      box.className = 'modal-bg';
+      box.id = 'sync-conflict';
+      box.style.zIndex = '1000';
+      box.innerHTML =
+        '<div class="modal" role="alertdialog" aria-modal="true" aria-label="Dues versions de les notes" style="max-width:400px;">' +
+          '<h3>Tens dues versions de les notes</h3>' +
+          '<p style="margin:0;font-size:14px;color:var(--text-secondary);">Les d\'aquest dispositiu i les del teu compte no coincideixen. Tria amb quina et quedes; l\'altra es perdrà.</p>' +
+          '<button class="btn btn-primary" data-v="nuvol">La del compte · ' + n((cloud.subjects || []).length) + (quan ? ' · ' + escapeHtml(quan) : '') + '</button>' +
+          '<button class="btn" data-v="local">La d\'aquest dispositiu · ' + n((state.subjects || []).length) + '</button>' +
+        '</div>';
+      box.addEventListener('click', ev => {
+        const b = ev.target.closest('button[data-v]');
+        if (!b) return;
+        box.remove();
+        resolve(b.dataset.v === 'nuvol');
+      });
+      document.body.appendChild(box);
+    });
+  }
+
+  async function resolveConflict(user, cloud) {
+    if (dataKey(cloud) === dataKey(state)) { applyCloud(user.uid, cloud); return; }
+    const volNuvol = await askConflict(cloud);
+    if (fbUser !== user) return;
+    if (volNuvol) {
+      applyCloud(user.uid, cloud);
+    } else {
+      cloudBase = cloud.updatedAt || 0;
+      state.username = cloud.username || state.username; // el nom d'usuari és del compte
+      _origSave();
+      dirty = true;
+      writeSync({ uid: user.uid, base: cloudBase, dirty: true });
+      scheduleCloudSave();
     }
-    // Just s'ha fet login: comprovar si hi ha dades al nᅵvol
-    syncing = true;
+    refreshViews();
+  }
+
+  async function pushCloud() {
+    const user = fbUser;
+    if (!user || !cloudReady) return;
+    if (pushing) { pushAgain = true; return; }
+    pushing = true;
     try {
       const ref = window.fbDocRef('users/' + user.uid);
       const snap = await window.fbGetDoc(ref);
-      if (snap.exists()) {
-        const cloud = snap.data();
-        // Hi ha dades al nᅵvol: tens dades locals?
-        const hasLocal = freshSignIn && state.subjects && state.subjects.length > 0;
-        if (hasLocal) {
-          // Conflicte: preguntar
-          const choice = confirm(
-            'Aquest compte ja té dades guardades al núvol.\n\n' +
-            'Acceptar = usar les dades del núvol (es perdran les locals d\'aquest dispositiu).\n' +
-            'Cancel·lar = pujar les dades locals al núvol (es perdran les del núvol).'
-          );
-          if (choice) {
-            // Carregar del nᅵvol
-            state.subjects = cloud.subjects || [];
-            state.events = cloud.events || [];
-            state.schedules = cloud.schedules || state.schedules || {};
-            state.career = cloud.career === 'gcd' ? 'gced' : (cloud.career !== undefined ? cloud.career : null);
-            state.userName = cloud.userName || '';
-            state.username = cloud.username || '';
-            _origSave();
-          } else {
-            // Pujar les locals
-            scheduleCloudSave();
-          }
-        } else {
-          // No hi ha locals: carregar del nᅵvol
-          state.subjects = cloud.subjects || [];
-          state.events = cloud.events || [];
-          state.schedules = cloud.schedules || state.schedules || {};
-          state.career = cloud.career === 'gcd' ? 'gced' : (cloud.career !== undefined ? cloud.career : null);
-          state.userName = cloud.userName || '';
-          state.username = cloud.username || '';
-          _origSave();
-        }
-      } else {
-        // No hi ha res al nᅵvol: pujar les dades locals
-        scheduleCloudSave();
+      // Si un altre dispositiu ha desat mentrestant, no es trepitja
+      if (snap.exists() && (snap.data().updatedAt || 0) !== cloudBase) {
+        await resolveConflict(user, snap.data());
+        return;
       }
+      const rev = revisio;
+      const ara = Date.now();
+      await window.fbSetDoc(ref, {
+        subjects: state.subjects || [],
+        events: state.events || [],
+        schedules: state.schedules || {},
+        career: state.career || null,
+        userName: state.userName || '',
+        username: state.username || '',
+        updatedAt: ara
+      });
+      cloudBase = ara;
+      dirty = revisio !== rev;
+      writeSync({ uid: user.uid, base: ara, dirty: dirty });
+      await syncProfile();
+    } catch (err) {
+      console.error('Cloud save failed', err);
+    } finally {
+      pushing = false;
+      if (pushAgain) { pushAgain = false; scheduleCloudSave(); }
+    }
+  }
+
+  // Quan el state local canvia i hi ha sessió, s'escriu al núvol amb una petita espera
+  function scheduleCloudSave() {
+    if (!fbUser) return;
+    if (pendingCloudSave) clearTimeout(pendingCloudSave);
+    pendingCloudSave = setTimeout(() => {
+      pendingCloudSave = null;
+      pushCloud();
+    }, 1200);
+  }
+
+  // Sobreescrivim save() per encadenar també el núvol
+  const _origSave = save;
+  save = function() {
+    _origSave();
+    revisio++;
+    dirty = true;
+    writeSync({ dirty: true });
+    scheduleCloudSave();
+  };
+
+  async function loadFromCloud(user) {
+    if (syncing) return;
+    syncing = true;
+    let ok = false;
+    try {
+      const snap = await window.fbGetDoc(window.fbDocRef('users/' + user.uid));
+      if (fbUser !== user) return;
+      if (!snap.exists()) {
+        // No hi ha res al núvol: pujar les dades locals
+        cloudBase = 0;
+        cloudReady = true;
+        scheduleCloudSave();
+      } else {
+        const cloud = snap.data();
+        const info = readSync();
+        const meu = info.uid === user.uid;
+        const pendent = dirty || (meu && !!info.dirty);
+        const tincDades = (state.subjects || []).length > 0 || (state.events || []).length > 0;
+        const nuvolCanviat = !meu || info.base !== (cloud.updatedAt || 0);
+        cloudReady = true;
+        if (dataKey(cloud) === dataKey(state)) {
+          applyCloud(user.uid, cloud);
+        } else if ((freshSignIn && tincDades) || (meu && pendent && nuvolCanviat)) {
+          cloudBase = cloud.updatedAt || 0;
+          await resolveConflict(user, cloud);
+        } else if (meu && pendent) {
+          // Canvis fets aquí que no s'havien arribat a pujar
+          cloudBase = cloud.updatedAt || 0;
+          state.username = cloud.username || state.username;
+          _origSave();
+          dirty = true;
+          scheduleCloudSave();
+        } else {
+          applyCloud(user.uid, cloud);
+        }
+      }
+      ok = true;
     } catch (err) {
       console.error('Sync error', err);
     } finally {
       syncing = false;
       freshSignIn = false;
-      // Re-renderitzar amb les noves dades
-      renderCareerTag();
-      updateGreeting();
-      renderFilters();
-      render();
-      if (activePage === 'stats') renderStats();
-      if (activePage === 'calendar') renderCalendar();
-      if (activePage === 'friends') renderFriends();
-      if (!state.username) openUsernameModal();
+      refreshViews();
+      if (ok && fbUser === user) {
+        if (!state.username) openUsernameModal();
+        else syncProfile();
+      }
     }
+  }
+
+  // En tornar a la pestanya o recuperar la connexió: posar-se al dia
+  async function refreshFromCloud() {
+    const user = fbUser;
+    if (!user || syncing || pushing || pendingCloudSave || document.getElementById('sync-conflict')) return;
+    if (!cloudReady) { loadFromCloud(user); return; }
+    if (dirty) { scheduleCloudSave(); return; }
+    // No es redibuixa mentre s'està escrivint o hi ha un formulari obert
+    const modal = document.getElementById('modal-root');
+    const camp = document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+    if (camp || (modal && modal.childElementCount)) return;
+    try {
+      const snap = await window.fbGetDoc(window.fbDocRef('users/' + user.uid));
+      if (fbUser !== user || dirty || !snap.exists() || (snap.data().updatedAt || 0) === cloudBase) return;
+      applyCloud(user.uid, snap.data());
+      refreshViews();
+    } catch (err) {
+      console.error('Refresh error', err);
+    }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFromCloud(); });
+  window.addEventListener('online', refreshFromCloud);
+
+  async function handleAuthChanged(user) {
+    fbUser = user;
+    cloudReady = false;
+    if (pendingCloudSave) { clearTimeout(pendingCloudSave); pendingCloudSave = null; }
+    updateUserUI();
+    if (!user) {
+      if (activePage === 'friends') renderFriends();
+      return;
+    }
+    await loadFromCloud(user);
   }
 
   // ========= AMICS =========
@@ -3165,263 +3327,6 @@
       root.innerHTML = '';
     }
   }
-
-  // ============ WRAPPED 2026 ============
-  // Resum de l'any 2026: Q2 del curs 25-26 (feb-jun) + Q1 del curs 26-27 (set-gen, encara en curs)
-  const WRAPPED_QUATRIS = ['25-26 Q2', '26-27 Q1'];
-  const WRAPPED_DISMISS_KEY = 'fibercalc-wrapped-2026-banner-hidden'; // només s'amaga amb la X del banner, mai en tancar el Wrapped
-  let wrappedUi = null; // { slides, idx, onKey }
-
-  function wrappedIsDemo() { return /[?&]wrapped=demo\b/.test(location.search); }
-  function wrE(n) { return String(Math.round(n * 10) / 10).replace('.', ','); }
-  function wrMean(arr) { return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null; }
-
-  function computeWrapped() {
-    const subs = state.subjects.filter(s => WRAPPED_QUATRIS.includes(s.quatri));
-    if (!subs.length) return null;
-    const done = [];
-    const perQ = WRAPPED_QUATRIS.map(q => ({ q, count: 0, ects: 0, ectsPassed: 0, pending: 0, grades: [] }));
-    let ectsTotal = 0, ectsPassed = 0, pending = 0;
-    subs.forEach(s => {
-      const st = getStatus(s), ects = parseFloat(s.ects) || 0;
-      const pq = perQ.find(x => x.q === s.quatri);
-      ectsTotal += ects; pq.count++; pq.ects += ects;
-      if (st.final) {
-        done.push({ sigla: (s.sigla || '').trim(), fullName: (s.fullName || '').trim(), grade: st.grade });
-        pq.grades.push(st.grade);
-        if (st.type === 'pass' || st.type === 'compensable') { ectsPassed += ects; pq.ectsPassed += ects; }
-      } else { pending++; pq.pending++; }
-    });
-    perQ.forEach(pq => { pq.avg = wrMean(pq.grades); });
-    const sorted = [...done].sort((a, b) => b.grade - a.grade);
-    const career = CAREERS.find(c => c.id === state.career) || null;
-    return {
-      demo: false,
-      subjectsCount: subs.length, ectsTotal, ectsPassed, pending,
-      doneCount: done.length,
-      avg: wrMean(done.map(d => d.grade)),
-      best: sorted.length ? sorted[0] : null,
-      worst: sorted.length > 1 ? sorted[sorted.length - 1] : null,
-      gradeEctsDone: computeProfileStats().ectsApproved,
-      gradeEctsTotal: career ? career.totalEcts : 240,
-      perQ
-    };
-  }
-
-  function wrappedDemoData() {
-    return {
-      demo: true, subjectsCount: 11, ectsTotal: 63, ectsPassed: 51, pending: 2, doneCount: 9, avg: 7.12,
-      best: { sigla: 'PROP', fullName: 'Projecte de Programació', grade: 9.1 },
-      worst: { sigla: 'XC', fullName: 'Xarxes de Computadors', grade: 5.4 },
-      gradeEctsDone: 114, gradeEctsTotal: 240,
-      perQ: [
-        { q: '25-26 Q2', count: 6, ects: 33, ectsPassed: 33, pending: 0, avg: 6.84 },
-        { q: '26-27 Q1', count: 5, ects: 30, ectsPassed: 18, pending: 2, avg: 7.46 }
-      ]
-    };
-  }
-  function wrappedDemoFriends() {
-    return [
-      { name: 'Tu', isMe: true, avg: 7.12, ects: 51 }, { name: 'Amic A', avg: 7.8, ects: 54 },
-      { name: 'Amic B', avg: 6.9, ects: 60 }, { name: 'Amic C', avg: 6.1, ects: 42 }
-    ];
-  }
-
-  function wrappedAgg(stats) {
-    if (!stats || !stats.byQuatri) return null;
-    let ects = 0, any = false; const avgs = [];
-    WRAPPED_QUATRIS.forEach(q => {
-      const d = stats.byQuatri[q]; if (!d) return;
-      any = true; ects += d.ectsApproved || 0;
-      if (d.avgAll !== null && d.avgAll !== undefined) avgs.push(d.avgAll);
-    });
-    return any ? { ects, avg: wrMean(avgs) } : null;
-  }
-
-  // Amics: mateixes dades que la pàgina d'Amics, però només els quatrimestres del Wrapped
-  async function loadWrappedFriends(w) {
-    if (!fbUser || !window.fbDocRef) return null;
-    const myUid = fbUser.uid;
-    const snap = await window.fbGetDocs(window.fbQuery(window.fbCollection('friendships'), window.fbWhere('users', 'array-contains', myUid)));
-    const uids = [];
-    snap.forEach(d => { const data = d.data(); if (data.status === 'accepted') uids.push(data.users.find(u => u !== myUid)); });
-    if (!uids.length) return null;
-    const list = await Promise.all(uids.map(async uid => {
-      try {
-        const [p, s] = await Promise.all([window.fbGetDoc(window.fbDocRef('profiles/' + uid)), window.fbGetDoc(window.fbDocRef('profiles/' + uid + '/private/stats'))]);
-        const prof = p.exists() ? p.data() : {};
-        const agg = s.exists() ? wrappedAgg(s.data().stats) : null;
-        if (!agg) return null;
-        return { name: prof.displayName || prof.username || '?', isMe: false, avg: agg.avg, ects: agg.ects };
-      } catch (e) { return null; }
-    }));
-    const others = list.filter(Boolean);
-    if (!others.length) return null;
-    return [{ name: 'Tu', isMe: true, avg: w.avg, ects: w.ectsPassed }, ...others];
-  }
-
-  function wrappedSlides(w, friends) {
-    const S = [];
-    const e = escapeHtml;
-    const hasAvg = w.avg !== null;
-
-    S.push({ c: 'intro', h:
-      '<div class="wr-k wr-pop">FiberCalc Wrapped</div><div class="wr-huge wr-pop">2026</div>' +
-      '<p class="wr-p wr-pop">El teu any a la FIB, en números.</p><div class="wr-hint wr-pop">Toca per continuar</div>' });
-
-    const chips = w.perQ.filter(p => p.count).map(p =>
-      '<div class="wr-chip wr-pop"><b>' + e(p.q) + '</b><span>' + p.count + ' assig. · ' + wrE(p.ects) + ' ECTS</span></div>').join('');
-    S.push({ c: 'mat', h:
-      '<div class="wr-k wr-pop">Matrícula</div><div class="wr-big wr-pop"><span class="wr-count">' + w.subjectsCount + '</span></div>' +
-      '<p class="wr-p wr-pop">assignatures matriculades aquest any, ' + wrE(w.ectsTotal) + ' ECTS en total.</p><div class="wr-chips">' + chips + '</div>' });
-
-    if (hasAvg) {
-      S.push({ c: 'avg', h:
-        '<div class="wr-k wr-pop">Nota mitjana</div><div class="wr-big wr-pop ' + (w.avg >= 5 ? 'ok' : 'bad') + '"><span class="wr-count">' + fmt(w.avg) + '</span></div>' +
-        '<p class="wr-p wr-pop">sobre ' + w.doneCount + ' assignatures ja tancades.</p>' +
-        (w.pending ? '<p class="wr-note wr-pop">Encara en tens ' + w.pending + ' en joc: els finals de gener poden moure-la.</p>' : '') });
-    }
-
-    if (w.best && w.worst) {
-      const card = (lbl, x, cls) => '<div class="wr-sub ' + cls + ' wr-pop"><div class="wr-sub-l">' + lbl + '</div><div class="wr-sub-n">' + e(x.sigla || '—') + '</div>' +
-        '<div class="wr-sub-f">' + e(x.fullName) + '</div><div class="wr-sub-g">' + fmt(x.grade) + '</div></div>';
-      S.push({ c: 'bw', h:
-        '<div class="wr-k wr-pop">Extrems</div>' + card('La teva millor', w.best, 'ok') + card('La que més t\'ha costat', w.worst, 'bad') });
-    }
-
-    const pct = Math.max(0, Math.min(1, w.gradeEctsDone / (w.gradeEctsTotal || 240)));
-    const R = 74, C = 2 * Math.PI * R;
-    S.push({ c: 'ects', h:
-      '<div class="wr-k wr-pop">Progrés del grau</div>' +
-      '<div class="wr-ring wr-pop"><svg viewBox="0 0 180 180" aria-hidden="true"><circle cx="90" cy="90" r="' + R + '" class="wr-ring-bg"/>' +
-      '<circle cx="90" cy="90" r="' + R + '" class="wr-ring-fg" stroke-dasharray="' + C.toFixed(1) + '" stroke-dashoffset="' + (C * (1 - pct)).toFixed(1) + '" transform="rotate(-90 90 90)"/></svg>' +
-      '<div class="wr-ring-t"><span class="wr-count">' + Math.round(pct * 100) + '</span>%</div></div>' +
-      '<p class="wr-p wr-pop">' + wrE(w.gradeEctsDone) + ' de ' + w.gradeEctsTotal + ' ECTS aprovats.<br>Aquest any n\'has sumat <b>' + wrE(w.ectsPassed) + '</b>.</p>' });
-
-    const q1 = w.perQ[0], q2 = w.perQ[1];
-    if (q1.avg !== null && q2.avg !== null) {
-      const d = q2.avg - q1.avg, up = d > 0.005, same = Math.abs(d) <= 0.005;
-      const bar = p => '<div class="wr-bar wr-pop"><div class="wr-bar-v">' + fmt(p.avg) + '</div><div class="wr-bar-c"><i style="height:' + Math.round(p.avg * 10) + '%"></i></div><div class="wr-bar-q">' + e(p.q) + '</div></div>';
-      S.push({ c: 'evo', h:
-        '<div class="wr-k wr-pop">Evolució</div><div class="wr-bars2">' + bar(q1) + bar(q2) + '</div>' +
-        '<p class="wr-p wr-pop">' + (same ? 'Mitjana igual que el quatrimestre anterior.' : (up ? 'Has pujat ' : 'Has baixat ') + '<b>' + fmt(Math.abs(d)) + '</b> punts respecte al quatrimestre anterior.') + '</p>' +
-        (q2.pending ? '<p class="wr-note wr-pop">De moment: al Q1 encara falten notes.</p>' : '') });
-    }
-
-    if (friends && friends.length > 1) {
-      const byAvg = [...friends].filter(f => f.avg !== null).sort((a, b) => b.avg - a.avg);
-      const byEcts = [...friends].sort((a, b) => b.ects - a.ects);
-      const posA = byAvg.findIndex(f => f.isMe) + 1, posE = byEcts.findIndex(f => f.isMe) + 1;
-      const rows = byAvg.slice(0, 4).map((f, i) => '<div class="wr-row wr-pop' + (f.isMe ? ' me' : '') + '"><span>' + (i + 1) + '</span><b>' + e(f.name) + '</b><em>' + fmt(f.avg) + '</em></div>').join('');
-      S.push({ c: 'fr', h:
-        '<div class="wr-k wr-pop">Entre amics</div>' +
-        (posA ? '<div class="wr-big sm wr-pop">#<span class="wr-count">' + posA + '</span></div><p class="wr-p wr-pop">en nota mitjana de ' + friends.length + ' (aquest any).</p>' : '') +
-        '<div class="wr-rows">' + rows + '</div>' +
-        '<p class="wr-note wr-pop">I el #' + posE + ' en ECTS aprovats aquest any.</p>' });
-    }
-
-    S.push({ c: 'out', h:
-      '<div class="wr-k wr-pop">El teu 2026</div>' +
-      '<div class="wr-sum wr-pop"><div><b>' + w.subjectsCount + '</b><span>assignatures</span></div><div><b>' + wrE(w.ectsPassed) + '</b><span>ECTS aprovats</span></div>' +
-      '<div><b>' + (hasAvg ? fmt(w.avg) : '—') + '</b><span>mitjana</span></div></div>' +
-      '<p class="wr-p wr-pop">Gràcies per fer servir FiberCalc. Ànims amb els finals!</p>' +
-      '<div class="wr-actions wr-pop"><button type="button" class="wr-btn" onclick="closeWrapped()">Tanca</button><button type="button" class="wr-btn ghost" onclick="wrappedGo(0)">Torna-ho a veure</button></div>' });
-    return S;
-  }
-
-  function wrappedShow(i) {
-    const u = wrappedUi; if (!u) return;
-    u.idx = Math.max(0, Math.min(u.slides.length - 1, i));
-    const s = u.slides[u.idx];
-    const stage = document.getElementById('wr-stage');
-    stage.className = 'wr-stage wr-' + s.c;
-    stage.innerHTML = '<div class="wr-slide">' + s.h + '</div>';
-    document.querySelectorAll('#wr-prog i').forEach((el, k) => el.className = k < u.idx ? 'done' : (k === u.idx ? 'on' : ''));
-    if (!REDUCED_MOTION) stage.querySelectorAll('.wr-count').forEach(animateCountUp);
-  }
-  window.wrappedGo = function(i) { wrappedShow(i); };
-  function wrappedNext() { if (wrappedUi && wrappedUi.idx < wrappedUi.slides.length - 1) wrappedShow(wrappedUi.idx + 1); else window.closeWrapped(); }
-  function wrappedPrev() { if (wrappedUi) wrappedShow(wrappedUi.idx - 1); }
-
-  window.openWrapped = async function() {
-    if (wrappedUi) return;
-    const demo = wrappedIsDemo();
-    const w = demo ? wrappedDemoData() : computeWrapped();
-    if (!w) { if (window.showToast) window.showToast('Encara no tens assignatures del 2026'); return; }
-    const prevFocus = document.activeElement;
-    const root = document.createElement('div');
-    root.id = 'wr-overlay'; root.className = 'wr-overlay';
-    root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', 'FiberCalc Wrapped 2026');
-    root.innerHTML = '<div class="wr-card" tabindex="-1"><div class="wr-prog" id="wr-prog"></div>' +
-      '<button type="button" class="wr-x" aria-label="Tanca" onclick="closeWrapped()"><i class="ti ti-x"></i></button>' +
-      (demo ? '<div class="wr-demo">Dades de demostració</div>' : '') +
-      '<div class="wr-stage" id="wr-stage"><div class="wr-loading"><i class="ti ti-loader-2"></i></div></div>' +
-      '<button type="button" class="wr-tap prev" aria-label="Anterior"></button><button type="button" class="wr-tap next" aria-label="Següent"></button></div>';
-    document.body.appendChild(root);
-    document.body.classList.add('wr-open');
-    wrappedUi = { slides: [], idx: 0, prevFocus };
-    root.querySelector('.wr-tap.prev').onclick = wrappedPrev;
-    root.querySelector('.wr-tap.next').onclick = wrappedNext;
-    root.addEventListener('click', ev => { if (ev.target === root) window.closeWrapped(); });
-    wrappedUi.onKey = ev => {
-      if (ev.key === 'Escape') window.closeWrapped();
-      else if (ev.key === 'ArrowRight' || ev.key === ' ') { ev.preventDefault(); wrappedNext(); }
-      else if (ev.key === 'ArrowLeft') wrappedPrev();
-    };
-    document.addEventListener('keydown', wrappedUi.onKey);
-    root.querySelector('.wr-card').focus();
-
-    let friends = null;
-    try {
-      friends = demo ? wrappedDemoFriends() : await Promise.race([loadWrappedFriends(w), new Promise(r => setTimeout(() => r(null), 2500))]);
-    } catch (err) { friends = null; }
-    if (!wrappedUi) return; // tancat mentre carregava
-    wrappedUi.slides = wrappedSlides(w, friends);
-    document.getElementById('wr-prog').innerHTML = wrappedUi.slides.map(() => '<i></i>').join('');
-    wrappedShow(0);
-  };
-
-  window.closeWrapped = function() {
-    const u = wrappedUi; if (!u) return;
-    document.removeEventListener('keydown', u.onKey);
-    const o = document.getElementById('wr-overlay'); if (o) o.remove();
-    document.body.classList.remove('wr-open');
-    wrappedUi = null;
-    if (u.prevFocus && u.prevFocus.focus) u.prevFocus.focus();
-  };
-
-  window.dismissWrappedBanner = function() {
-    try { localStorage.setItem(WRAPPED_DISMISS_KEY, '1'); } catch (e) {}
-    renderWrappedBanner();
-  };
-
-  // Banner desplegable a dalt de la pàgina de notes + botó fix a la barra superior
-  function renderWrappedBanner() {
-    const root = document.getElementById('wrapped-banner-root');
-    const btn = document.getElementById('wrapped-btn');
-    const available = wrappedIsDemo() || state.subjects.some(s => WRAPPED_QUATRIS.includes(s.quatri));
-    if (btn) btn.style.display = available ? '' : 'none';
-    if (!root) return;
-    let dismissed = false;
-    try { dismissed = localStorage.getItem(WRAPPED_DISMISS_KEY) === '1' && !wrappedIsDemo(); } catch (e) {}
-    const show = available && !dismissed;
-    const cur = root.firstElementChild;
-    if (!show) {
-      if (cur) { cur.classList.remove('open'); setTimeout(() => { if (!root.querySelector('.wr-banner.open')) root.innerHTML = ''; }, REDUCED_MOTION ? 0 : 400); }
-      return;
-    }
-    if (cur) return; // ja és visible
-    root.innerHTML = '<div class="wr-banner"><div class="wr-banner-clip"><div class="wr-banner-in">' +
-      '<div class="wr-banner-ic"><i class="ti ti-sparkles"></i></div>' +
-      '<div class="wr-banner-tx"><div class="wr-banner-t">El teu Wrapped 2026 ja està disponible</div>' +
-      '<div class="wr-banner-s">Repassa el teu any a la FIB: assignatures, notes, ECTS i amics.</div></div>' +
-      '<button type="button" class="wr-banner-cta" onclick="openWrapped()">Veure\'l</button>' +
-      '<button type="button" class="wr-banner-x" onclick="dismissWrappedBanner()" aria-label="Amaga"><i class="ti ti-x"></i></button>' +
-      '</div></div></div>';
-    const b = root.firstElementChild;
-    if (REDUCED_MOTION) b.classList.add('open'); else requestAnimationFrame(() => requestAnimationFrame(() => b.classList.add('open')));
-  }
-  // ============ FI WRAPPED ============
 
   function initFirebaseFlow() {
     if (!window.firebaseReady) {
