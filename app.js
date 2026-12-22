@@ -219,7 +219,7 @@
         hasAny = true;
       }
     }
-    return hasAny ? total : null;
+    return hasAny ? Math.min(10, total) : null; // hi ha guies que sumen més del 100% i limiten la nota a 10
   }
 
   function calcNeededPerPart(subject) {
@@ -419,7 +419,7 @@
       if (hasGrade(p)) { earned += (parseFloat(p.grade) * w) / 100; evaluated += w; }
       else { pending += w; pendingCount++; }
     });
-    return { parts, earned, evaluated, pending, pendingCount };
+    return { parts, earned: Math.min(10, earned), evaluated, pending, pendingCount };
   }
   // Vista de la targeta tancada: només la sigla i la nota, i la fletxa per obrir
   function cardClosedHtml(s, m) {
@@ -1217,7 +1217,9 @@
     const warnContainer = document.getElementById('warn-root');
     if (!warnContainer) return;
     const falta = totalW < 99.99, sobra = totalW > 100.01;
-    warnContainer.innerHTML = falta || sobra ? '<div class="warn">⚠ La suma dels percentatges és ' + fmt(totalW) + '% (' + (sobra ? 'com a màxim 100%' : 'ha de ser 100%') + ')</div>' : '';
+    const suma = 'La suma dels percentatges és ' + fmt(totalW) + '%';
+    warnContainer.innerHTML = falta ? '<div class="warn">⚠ ' + suma + ' (falta fins al 100%)</div>'
+      : sobra ? '<div class="warn">' + suma + ': la nota final es limita a 10.</div>' : '';
   }
 
   function renderModal() {
@@ -1421,17 +1423,6 @@
         return;
       }
       const tw = ev.parts.reduce((a,p) => a + (parseFloat(p.weight) || 0), 0);
-      if (tw > 100.01) {
-        if (modalActiveEval !== ev.id) {
-          modalActiveEval = ev.id;
-          renderEvalTabs();
-          renderEvalContent();
-        }
-        updateWarn();
-        const primer = document.querySelector('#parts-edit input[data-field="weight"]');
-        if (primer) showFieldError(primer, 'La suma dels pesos és ' + fmt(tw) + '%. Com a màxim ha de ser 100%.');
-        return;
-      }
       if (tw < 99.99) {
         if (!confirm('La suma de "' + ev.name + '" és ' + fmt(tw) + '%. Vols desar igualment?')) return;
       }

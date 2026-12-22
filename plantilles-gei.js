@@ -156,12 +156,11 @@ window.FIBERCALC_TEMPLATES = [
     ects: 6,
     groups: ["Obligatòria"],
     q: 3,
-    checked: "2026-10-10",
-    approx: true,
-    note: "Oficial: NOTA = mín(10, màx(22,5%·NPP + 22,5%·NF + 45%·NO + 20%·NJ, 45%·NF + 45%·NO + 20%·NJ)); els pesos sumen 110% i la nota es limita a 10. Aquí els pesos estan normalitzats a 100%.",
+    checked: "2026-12-22",
+    note: "Els pesos sumen 110% i la nota final es limita a 10. Tria l'esquema que et doni més nota.",
     evaluations: [
-      { name: "Amb parcial", parts: [["Examen parcial de paper (NPP)", 20.45], ["Examen final (NF)", 20.45], ["Examen amb ordinador (NO)", 40.91], ["Joc (NJ)", 18.19]] },
-      { name: "Sense parcial", parts: [["Examen final (NF)", 40.91], ["Examen amb ordinador (NO)", 40.91], ["Joc (NJ)", 18.18]] }
+      { name: "Amb parcial", parts: [["Examen parcial de paper (NPP)", 22.5], ["Examen final (NF)", 22.5], ["Examen amb ordinador (NO)", 45], ["Joc (NJ)", 20]] },
+      { name: "Sense parcial", parts: [["Examen final (NF)", 45], ["Examen amb ordinador (NO)", 45], ["Joc (NJ)", 20]] }
     ]
   },
   {
